@@ -213,3 +213,52 @@ def test_parser_variants():
     assert r2["when"] == {"all": []}
     assert r2["then"] == {"decision": "APPROVE", "reason": "NONE"}
     assert r2["stop"] is False
+
+    r3 = compile_rule({
+        "id": "R3", "priority": 3, "enabled": True,
+        "text": 'If whether the payee is new equals the number 1, then hold it for the analysts as mule activity, and keep checking the rest.'
+    })
+    assert r3["when"] == {"fact": "counterparty.is_new", "op": "eq", "value": 1}
+
+    r4 = compile_rule({
+        "id": "R4", "priority": 4, "enabled": True,
+        "text": 'If the risk score is 80 or more, then decline it as account takeover, and don\'t check any further rules.'
+    })
+    assert r4["when"] == {"fact": "__unknown__", "op": "gte", "value": 80}
+
+
+def test_facts_echo_and_type_mismatch():
+    rules = {
+        "version": "R-1",
+        "default": {"decision": "APPROVE", "reason": "NONE"},
+        "rules": [
+            {
+                "id": "R-TYPE",
+                "priority": 1,
+                "enabled": True,
+                "text": "If whether the payee is new equals the number 1, then decline it as account takeover, and don't check any further rules.",
+            },
+            {
+                "id": "R-DISABLED",
+                "priority": 2,
+                "enabled": False,
+                "text": "If the customer's SIM was swapped 60 minutes ago or less, then hold it for the analysts as account takeover, and keep checking the rest.",
+            },
+            {
+                "id": "R-UNK",
+                "priority": 3,
+                "enabled": True,
+                "text": "If the risk score is 80 or more, then decline it as account takeover, and don't check any further rules.",
+            },
+        ],
+    }
+    client = TestClient(app)
+    client.post("/decide", json=make_start("S-FACTS", rules=rules))
+    r = client.post("/decide", json=make_transfer("S-FACTS", seq=2, amount=1000))
+    assert r.status_code == 200
+    body = r.json()
+    # Type mismatch (bool vs int 1) must NOT match, unknown fact must NOT match
+    assert body["decision"] == "APPROVE"
+    assert body["matched_rules"] == []
+    # Only enabled rule's known non-event fact should be echoed
+    assert body["facts"] == {"counterparty.is_new": True}

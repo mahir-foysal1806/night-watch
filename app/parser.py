@@ -189,7 +189,12 @@ def _split_top_level(s: str, sep_word: str) -> list[str]:
                     if tokens[j].strip():
                         next_word = tokens[j].lower()
                         break
-                if next_word in ("more", "less"):
+                prev_word = ""
+                for j in range(i - 1, -1, -1):
+                    if tokens[j].strip():
+                        prev_word = tokens[j].lower()
+                        break
+                if next_word in ("more", "less", "null", "logins", "mfs") or prev_word in ("transfers", "missing"):
                     buf.append(tok)
                 elif either_depth > 0:
                     either_depth -= 1
@@ -308,7 +313,7 @@ def _resolve_fact_phrase(phrase: str) -> str:
 
     if "outgoing payment" in p or ("transfers" in p and "mfs cash-outs" in p and "card payments" in p):
         if "sum" in p or "total" in p:
-            if "including this" in p or "including the current" in p:
+            if "including" in p or "also counts" in p:
                 return "f.out_sum_30m_inc"
             if win in (15, 30, 60, 90):
                 return f"f.out_sum_{win}m"
@@ -339,6 +344,8 @@ def _resolve_fact_phrase(phrase: str) -> str:
             return "f.card_txn_15m"
         if win == 30:
             return "f.card_30m"
+    if "10000" in p and win == 60:
+        return "f.dev_big_60m"
     if "mfs cash-out" in p or "cash-out" in p:
         if "largest" in p or "max" in p:
             return "f.cash_max_45m"
@@ -346,21 +353,19 @@ def _resolve_fact_phrase(phrase: str) -> str:
             return "f.cash_count_60m"
         if win == 10:
             return "f.cashouts_10m"
-    if "different" in p and ("sender" in p or "payer" in p or "account" in p) and "payee" in p:
+    if "different" in p and ("sender" in p or "payer" in p or ("account" in p and "payee" in p)):
         if win == 30:
             return "f.cp_senders_30m"
         if win == 15:
             return "f.senders_15m"
         if win == 60:
-            if "including" in p:
+            if "including" in p or "also counts" in p:
                 return "f.senders_to_cp_60m"
             return "f.payers_60m"
-    if "different" in p and "device" in p and win == 60:
-        return "f.devices_60m"
-    if "different" in p and "customer" in p and win == 60:
+    if ("different customers" in p or "different people" in p) and win == 60:
         return "f.dev_people_60m"
-    if "10000" in p and win == 60:
-        return "f.dev_big_60m"
+    if ("different devices" in p or ("different" in p and "device" in p)) and win == 60:
+        return "f.devices_60m"
     if "sum" in p and "never paid before" in p and win == 90:
         return "f.out_new_sum_90m"
     if "sum" in p and ("transfers or logins" in p or "customer" in p) and win == 60:
@@ -381,7 +386,7 @@ def _resolve_fact_phrase(phrase: str) -> str:
         return "txn.hour"
     if "home" in p and ("city" in p or "district" in p or "geo" in p) and ("same" in p or "is" in p or "matches" in p):
         return "txn.geo_is_home"
-    if "percent" in p or "percentage" in p or "monthly" in p and "average" in p:
+    if ("percent" in p or "percentage" in p or "%" in p or "pct" in p) and ("monthly" in p or "average" in p):
         return "txn.amount_pct_of_monthly_avg"
     if "never paid before" in p or ("payee" in p and "new" in p):
         return "counterparty.is_new"
@@ -500,20 +505,30 @@ def _parse_leaf(clause: str, quotes: list[str]) -> dict:
         val = _parse_value_token(m_neq.group(2), quotes, fact)
         return {"fact": fact, "op": "neq", "value": val}
 
-    # Numeric comparisons: "X or more", "at least X", "X or less", "no more than X", "at most X", "more than X", "less than X"
-    m_num_post = re.search(r"^(.+?)\s+(-?\d+)(?:\s+(?:taka|minutes?|days?|times?|%))?\s+or\s+(more|less)(.*)$", s, re.IGNORECASE)
+    # Numeric comparisons: match trailing comparison first ("... is 3 or more", "... is at least 2")
+    m_num_post = re.search(r"^(.+)\s+(-?\d+)(?:\s+(?:taka|minutes?|days?|times?|%))?\s+or\s+(more|less)$", s, re.IGNORECASE)
+    if not m_num_post:
+        m_num_post = re.search(r"^(.+?)\s+(-?\d+)(?:\s+(?:taka|minutes?|days?|times?|%))?\s+or\s+(more|less)(.*)$", s, re.IGNORECASE)
     if m_num_post:
-        fact = _resolve_fact_phrase(m_num_post.group(1) + " " + m_num_post.group(4))
+        tail = m_num_post.group(4) if m_num_post.lastindex == 4 else ""
+        fact = _resolve_fact_phrase(m_num_post.group(1) + " " + tail)
         op = "gte" if m_num_post.group(3).lower() == "more" else "lte"
         return {"fact": fact, "op": op, "value": int(m_num_post.group(2))}
 
     m_num_pre = re.search(
-        r"^(.+?)\s+(at\s+least|no\s+more\s+than|at\s+most|more\s+than|greater\s+than|less\s+than|fewer\s+than)\s+(-?\d+)(?:\s+(?:taka|minutes?|days?|times?|%))?(.*)$",
+        r"^(.+)\s+(at\s+least|no\s+more\s+than|at\s+most|more\s+than|greater\s+than|less\s+than|fewer\s+than)\s+(-?\d+)(?:\s+(?:taka|minutes?|days?|times?|%))?$",
         s,
         re.IGNORECASE,
     )
+    if not m_num_pre:
+        m_num_pre = re.search(
+            r"^(.+?)\s+(at\s+least|no\s+more\s+than|at\s+most|more\s+than|greater\s+than|less\s+than|fewer\s+than)\s+(-?\d+)(?:\s+(?:taka|minutes?|days?|times?|%))?(.*)$",
+            s,
+            re.IGNORECASE,
+        )
     if m_num_pre:
-        phrase = m_num_pre.group(1) + " " + m_num_pre.group(4)
+        tail = m_num_pre.group(4) if m_num_pre.lastindex == 4 else ""
+        phrase = m_num_pre.group(1) + " " + tail
         kw = re.sub(r"\s+", " ", m_num_pre.group(2).lower())
         op_map = {
             "at least": "gte",
@@ -526,7 +541,9 @@ def _parse_leaf(clause: str, quotes: list[str]) -> dict:
         }
         return {"fact": _resolve_fact_phrase(phrase), "op": op_map[kw], "value": int(m_num_pre.group(3))}
 
-    m_eq = re.search(r"^(.+?)\s+(?:is\s+equal\s+to|equals|is|was)\s+(.+)$", s, re.IGNORECASE)
+    m_eq = re.search(r"^(.+?)\s+(?:is\s+equal\s+to|equals)\s+(.+)$", s, re.IGNORECASE)
+    if not m_eq:
+        m_eq = re.search(r"^(.+?)\s+(?:is|was)\s+(.+)$", s, re.IGNORECASE)
     if m_eq:
         fact = _resolve_fact_phrase(m_eq.group(1))
         val = _parse_value_token(m_eq.group(2), quotes, fact)
