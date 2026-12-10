@@ -17,7 +17,7 @@ def test_health():
 
 @pytest.mark.anyio
 async def test_night_0_exact_replay():
-    night0_path = Path("/home/smsiam/Downloads/problem_set/Night_Watch_Night_0.json")
+    night0_path = Path(__file__).resolve().parents[1] / "problem_set" / "Night_Watch_Night_0.json"
     data = json.loads(night0_path.read_text())
     deliveries = data["deliveries"]
 
